@@ -118,3 +118,58 @@ async def predict_image(file: UploadFile = File(...)):
         "predicted_class": classes[predicted.item()],
         "confidence": round(confidence.item(), 4)
     }
+
+
+# Assignment 3: GAN image generator
+from fastapi.responses import Response
+
+
+class Generator(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+        self.fc = nn.Linear(100, 128 * 7 * 7)
+
+        self.model = nn.Sequential(
+            nn.ConvTranspose2d(128, 64, 4, 2, 1),
+            nn.BatchNorm2d(64),
+            nn.ReLU(),
+
+            nn.ConvTranspose2d(64, 1, 4, 2, 1),
+            nn.Tanh()
+        )
+
+    def forward(self, z):
+        x = self.fc(z)
+        x = x.view(-1, 128, 7, 7)
+        return self.model(x)
+
+
+# Load trained GAN generator
+generator = Generator()
+generator_path = Path(__file__).resolve().parent / "generator.pth"
+
+generator.load_state_dict(
+    torch.load(generator_path, map_location="cpu", weights_only=True)
+)
+generator.eval()
+
+
+@app.get("/generate")
+def generate_image():
+    noise = torch.randn(1, 100)
+
+    with torch.no_grad():
+        fake_image = generator(noise)
+
+    image_array = fake_image[0, 0].cpu().numpy()
+    image_array = ((image_array + 1) / 2 * 255).clip(0, 255)
+    image = Image.fromarray(image_array.astype("uint8"), mode="L")
+
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+
+    return Response(
+        content=buffer.getvalue(),
+        media_type="image/png"
+    )
