@@ -1,4 +1,5 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 from pathlib import Path
 from io import BytesIO
@@ -165,6 +166,131 @@ def generate_image():
     image_array = fake_image[0, 0].cpu().numpy()
     image_array = ((image_array + 1) / 2 * 255).clip(0, 255)
     image = Image.fromarray(image_array.astype("uint8"), mode="L")
+
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+
+    return Response(
+        content=buffer.getvalue(),
+        media_type="image/png"
+    )
+# Assignment 4: Energy-Based Model
+class EnergyModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+        self.model = nn.Sequential(
+            nn.Conv2d(3, 32, 3, stride=2, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(32, 64, 3, stride=2, padding=1),
+            nn.ReLU(),
+            nn.Flatten(),
+            nn.Linear(64 * 8 * 8, 128),
+            nn.ReLU(),
+            nn.Linear(128, 1)
+        )
+
+    def forward(self, x):
+        return self.model(x)
+
+
+energy_model = EnergyModel()
+
+energy_path = Path(__file__).resolve().parent.parent / "energy_model.pth"
+
+energy_model.load_state_dict(
+    torch.load(energy_path, map_location="cpu", weights_only=True)
+)
+
+energy_model.eval()
+
+
+@app.get("/generate-energy")
+def generate_energy():
+    x = torch.rand(1, 3, 32, 32)
+
+    for i in range(10):
+        x = x.detach().requires_grad_(True)
+
+        energy = energy_model(x).sum()
+        grad = torch.autograd.grad(energy, x)[0]
+
+        with torch.no_grad():
+            x = x - 0.1 * grad
+            x = x + 0.01 * torch.randn_like(x)
+            x = x.clamp(0, 1)
+
+    image_array = (x.detach()[0].permute(1, 2, 0).numpy() * 255)
+    image = Image.fromarray(image_array.astype("uint8"))
+
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+
+    return Response(
+        content=buffer.getvalue(),
+        media_type="image/png"
+    )
+
+
+# Assignment 4: Diffusion Model
+class DiffusionModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+        self.model = nn.Sequential(
+            nn.Conv2d(4, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(32, 64, 3, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(64, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(32, 3, 3, padding=1)
+        )
+
+    def forward(self, x, t):
+        time_channel = t.float().view(-1, 1, 1, 1) / 100
+        time_channel = time_channel.expand(-1, 1, x.shape[2], x.shape[3])
+        x = torch.cat([x, time_channel], dim=1)
+        return self.model(x)
+
+
+diffusion_model = DiffusionModel()
+
+diffusion_path = Path(__file__).resolve().parent.parent / "diffusion_model.pth"
+
+diffusion_model.load_state_dict(
+    torch.load(diffusion_path, map_location="cpu", weights_only=True)
+)
+
+diffusion_model.eval()
+
+timesteps = 100
+betas = torch.linspace(0.0001, 0.02, timesteps)
+alphas = 1 - betas
+alpha_bars = torch.cumprod(alphas, dim=0)
+
+
+@app.get("/generate-diffusion")
+def generate_diffusion_image():
+    x = torch.randn(1, 3, 32, 32)
+
+    with torch.no_grad():
+        for i in reversed(range(timesteps)):
+            t = torch.tensor([i])
+            predicted_noise = diffusion_model(x, t)
+
+            x = (
+                x - (betas[i] / torch.sqrt(1 - alpha_bars[i]))
+                * predicted_noise
+            ) / torch.sqrt(alphas[i])
+
+            if i > 0:
+                x = x + torch.sqrt(betas[i]) * torch.randn_like(x)
+
+    x = x.clamp(0, 1)
+
+    image_array = (x[0].permute(1, 2, 0).numpy() * 255)
+    image = Image.fromarray(image_array.astype("uint8"))
 
     buffer = BytesIO()
     image.save(buffer, format="PNG")
